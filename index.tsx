@@ -1,4 +1,4 @@
-import { analyzeTextLocally, renderAnimatedDonutChart, type TextAnalysisResult } from './donutChart';
+
 
 // --- TYPES ---
 interface QuizQuestion {
@@ -427,7 +427,6 @@ let activeTemplateCategory = 'all';
 let activeTemplateId = letterTemplates[0].id;
 let activeTemplateMode: 'structured' | 'editor' = 'structured';
 let isEditorDirty = false;
-let liveAnalysisTimer: number | null = null;
 
 // Quiz State
 let quizSet: QuizQuestion[] = [];
@@ -526,17 +525,9 @@ function showSection(id: string) {
   }
 }
 
-interface RephraseApiResponse {
-  text: string;
-  analysis?: {
-    facts: number;
-    feelings: number;
-    needs: number;
-    summary: string;
-  };
-}
 
-async function apiRephrase(audience: string, format: string, intensityDesc: string, intensity: string, input: string): Promise<RephraseApiResponse> {
+
+async function apiRephrase(audience: string, format: string, intensityDesc: string, intensity: string, input: string): Promise<string> {
   const res = await fetch('/api/rephrase', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -547,69 +538,7 @@ async function apiRephrase(audience: string, format: string, intensityDesc: stri
     throw new Error(errData.error || `Serverio klaida: ${res.status}`);
   }
   const data = await res.json();
-  return {
-    text: data.text,
-    analysis: data.analysis
-  };
-}
-
-function normalizeAnalysisResult(
-  raw: { facts?: number; feelings?: number; needs?: number; summary?: string } | undefined,
-  fallbackInput: string,
-  source: 'live' | 'ai'
-): TextAnalysisResult {
-  if (
-    raw &&
-    typeof raw.facts === 'number' &&
-    typeof raw.feelings === 'number' &&
-    typeof raw.needs === 'number' &&
-    Number.isFinite(raw.facts) &&
-    Number.isFinite(raw.feelings) &&
-    Number.isFinite(raw.needs)
-  ) {
-    const f = Math.max(0, raw.facts);
-    const e = Math.max(0, raw.feelings);
-    const n = Math.max(0, raw.needs);
-    const total = f + e + n;
-    if (total > 0) {
-      const facts = Math.round((f / total) * 100);
-      const feelings = Math.round((e / total) * 100);
-      const needs = Math.max(0, 100 - facts - feelings);
-      return {
-        facts,
-        feelings,
-        needs,
-        summary: (raw.summary || '').trim() || analyzeTextLocally(fallbackInput).summary,
-        source
-      };
-    }
-  }
-  return { ...analyzeTextLocally(fallbackInput), source };
-}
-
-function updateAnalysisPanel(result: TextAnalysisResult, popReveal: boolean) {
-  const panel = document.getElementById('text-analysis-panel');
-  const metaEl = document.getElementById('analysis-source-meta');
-  const donutContainer = document.getElementById('nvc-donut-container');
-  const factsPct = document.getElementById('legend-facts-pct');
-  const feelingsPct = document.getElementById('legend-feelings-pct');
-  const needsPct = document.getElementById('legend-needs-pct');
-  const summaryEl = document.getElementById('analysis-summary-text');
-
-  if (!panel || !donutContainer) return;
-
-  panel.classList.remove('hidden');
-  if (metaEl) {
-    metaEl.textContent = result.source === 'ai'
-      ? 'DI teksto analizė (atnaujinta gavus atsakymą)'
-      : 'Preliminari analizė rašant';
-  }
-  if (factsPct) factsPct.textContent = `${result.facts}%`;
-  if (feelingsPct) feelingsPct.textContent = `${result.feelings}%`;
-  if (needsPct) needsPct.textContent = `${result.needs}%`;
-  if (summaryEl) summaryEl.textContent = result.summary;
-
-  renderAnimatedDonutChart(donutContainer, result, { popReveal });
+  return data.text;
 }
 
 function updateReframerFormatUI() {
@@ -630,28 +559,6 @@ function setupReframer() {
   const actionsRow = document.getElementById('reframer-result-actions');
   const copyBtn = document.getElementById('copy-rephrase-button');
   const exportBtn = document.getElementById('export-pdf-button');
-  const userInputEl = document.getElementById('user-input') as HTMLTextAreaElement | null;
-
-  // Live animated D3 donut analysis as user types
-  userInputEl?.addEventListener('input', () => {
-    if (liveAnalysisTimer !== null) {
-      window.clearTimeout(liveAnalysisTimer);
-      liveAnalysisTimer = null;
-    }
-    const val = userInputEl.value.trim();
-    const panel = document.getElementById('text-analysis-panel');
-    if (!val) {
-      panel?.classList.add('hidden');
-      return;
-    }
-    if (val.length < 6) return;
-
-    liveAnalysisTimer = window.setTimeout(() => {
-      const wasHidden = Boolean(panel?.classList.contains('hidden'));
-      const localAnalysis = analyzeTextLocally(val);
-      updateAnalysisPanel(localAnalysis, wasHidden);
-    }, 280);
-  });
 
   // Auto-switch to written format when "Institucijai" is selected
   document.querySelectorAll('input[name="audience"]').forEach(radio => {
@@ -675,11 +582,6 @@ function setupReframer() {
     const output = document.getElementById('gemini-output');
     if (!input || !output) return;
 
-    if (liveAnalysisTimer !== null) {
-      window.clearTimeout(liveAnalysisTimer);
-      liveAnalysisTimer = null;
-    }
-
     output.innerHTML = '<div class="loading-shimmer" style="height:120px; width:100%; border-radius:12px;"></div>';
     actionsRow?.classList.add('hidden');
 
@@ -689,20 +591,13 @@ function setupReframer() {
       const intensity = (document.getElementById('intensity-slider') as HTMLInputElement)?.value || '10';
       const intensityDesc = intensityLabels[parseInt(intensity) - 1];
       
-      const result = await apiRephrase(audience, format, intensityDesc, intensity, input);
-      lastReframedText = result.text || '';
+      const text = await apiRephrase(audience, format, intensityDesc, intensity, input);
+      lastReframedText = text || '';
       output.innerHTML = `<div class="output-text">${escapeHtml(lastReframedText)}</div>`;
       actionsRow?.classList.remove('hidden');
-
-      // Pop-reveal animated D3 donut chart with scale + color transition on AI response
-      const aiAnalysis = normalizeAnalysisResult(result.analysis, input, 'ai');
-      updateAnalysisPanel(aiAnalysis, true);
     } catch (e: any) {
       console.error("Reframer error:", e);
       output.innerHTML = `<p class="error-msg">Įvyko klaida: ${escapeHtml(e.message || 'Nepavyko susisiekti su serveriu.')}</p>`;
-      // Still display local analysis so user gets visual feedback even if AI quota is temporarily hit
-      const fallbackAnalysis = analyzeTextLocally(input);
-      updateAnalysisPanel(fallbackAnalysis, true);
     }
   });
 
@@ -900,7 +795,6 @@ function setupTemplates() {
     if (writtenRadio) writtenRadio.checked = true;
     updateReframerFormatUI();
     showSection('reframer');
-    updateAnalysisPanel(analyzeTextLocally(fullText), true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
