@@ -142,7 +142,7 @@ app.post('/api/rephrase', async (req: Request, res: Response) => {
     const client = getAiClient();
     const response = await withRetry(() =>
       client.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-3.5-flash-lite',
         contents: buildRephrasePrompt(audience, format, intensity, intensityDesc, input),
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
