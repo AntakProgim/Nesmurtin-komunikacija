@@ -1,5 +1,29 @@
 import type { Config } from "@netlify/functions";
-import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastError: any;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      lastError = err;
+      const msg = String(err?.message || '');
+      const status = err?.status || err?.code;
+      const isRetryable =
+        status === 429 ||
+        status === 503 ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('429');
+      if (!isRetryable || attempt === maxRetries) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 900 * Math.pow(2, attempt)));
+    }
+  }
+  throw lastError;
+}
 
 export default async (req: Request) => {
   if (req.method !== "POST") {
@@ -44,11 +68,7 @@ Gavėjas: ${audienceLabel}
 Formatas: ${isWritten ? 'Oficialus susirašinėjimas (el. laiškas / raštas)' : 'Žodinis pokalbis'}
 Tonas (skalėje 1-20): ${intensity} (${intensityDesc})
 
-Taip pat įvertink PRADINĮ vartotojo tekstą pagal tai, kiek jame išreikšta orientacijos į:
-1. faktus (stebėjimą / konkrečius įvykius) – facts (0–100)
-2. jausmus (emocinę būseną / toną) – feelings (0–100)
-3. poreikius (vertybes / tikslus / norimus rezultatus) – needs (0–100)
-Šių trijų procentų suma PRIVALO būti lygi 100. Pridėk trumpą 1 sakinio įžvalgą lietuvių kalba (summary).
+Grąžink tik patį performuluotą tekstą lietuvių kalba be papildomų komentarų.
 
 Pradinis tekstas: "${input}"`;
 
@@ -60,40 +80,18 @@ Pradinis tekstas: "${input}"`;
         },
       },
     });
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            text: { type: Type.STRING },
-            analysis: {
-              type: Type.OBJECT,
-              properties: {
-                facts: { type: Type.INTEGER },
-                feelings: { type: Type.INTEGER },
-                needs: { type: Type.INTEGER },
-                summary: { type: Type.STRING },
-              },
-            },
-          },
-        },
-        systemInstruction: "Tu esi Nesmurtinės komunikacijos (NK) ekspertas. Puikiai išmanai tiek kasdienius pokalbius, tiek oficialų dalykinį susirašinėjimą su institucijomis pagal NK principus. Visada grąžink tikslų JSON objektą.",
-      }
-    });
+    const response = await withRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          systemInstruction: "Tu esi Nesmurtinės komunikacijos (NK) ekspertas. Puikiai išmanai tiek kasdienius pokalbius, tiek oficialų dalykinį susirašinėjimą su institucijomis pagal NK principus.",
+        }
+      })
+    );
 
-    const rawText = (response.text ?? '').trim();
-    let parsed: any = null;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      parsed = { text: rawText, analysis: { facts: 34, feelings: 33, needs: 33, summary: '' } };
-    }
-
-    return new Response(JSON.stringify({ text: parsed?.text || rawText, analysis: parsed?.analysis }), {
+    return new Response(JSON.stringify({ text: (response.text ?? '').trim() }), {
       status: 200,
       headers: { "Content-Type": "application/json" }
     });
@@ -107,7 +105,7 @@ Pradinis tekstas: "${input}"`;
     } else if (message.includes('spending cap') || message.includes('monthly spending')) {
       message = 'Pasiektas šio Google Cloud projekto mėnesinis išlaidų limitas (spending cap). Patikrinkite arba pakoreguokite limitą Google AI Studio skiltyje „Spend“ (ai.studio/spend).';
     } else if (message.includes('RESOURCE_EXHAUSTED') || message.includes('quota') || message.includes('429')) {
-      message = 'Laikinai pasiektas užklausų limitas (kvota). Pabandykite šiek tiek vėliau.';
+      message = 'Laikinai pasiektas užklausų limitas (kvota). Palaukite kelias sekundes ir pabandykite dar kartą arba patikrinkite API raktą Netlify / Settings > Secrets nustatymuose.';
     }
     return new Response(JSON.stringify({ error: message }), { 
       status: 500,

@@ -2,7 +2,7 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -97,37 +97,9 @@ Gavėjas: ${audienceLabel}
 Formatas: ${isWritten ? 'Oficialus susirašinėjimas (el. laiškas / raštas)' : 'Žodinis pokalbis'}
 Tonas (skalėje 1-20): ${intensity} (${intensityDesc})
 
-Taip pat įvertink PRADINĮ vartotojo tekstą pagal tai, kiek jame išreikšta orientacijos į:
-1. faktus (stebėjimą / konkrečius įvykius) – facts (0–100)
-2. jausmus (emocinę būseną / toną) – feelings (0–100)
-3. poreikius (vertybes / tikslus / norimus rezultatus) – needs (0–100)
-Šių trijų procentų suma PRIVALO būti lygi 100. Pridėk trumpą 1 sakinio įžvalgą lietuvių kalba (summary) apie tai, ko pradiniame tekste daugiausia ir ko verta pridėti.
+Grąžink tik patį performuluotą tekstą lietuvių kalba be papildomų komentarų.
 
 Pradinis tekstas: "${input}"`;
-}
-
-function normalizeAnalysis(raw: any) {
-  let facts = Number(raw?.facts);
-  let feelings = Number(raw?.feelings);
-  let needs = Number(raw?.needs);
-  if (!Number.isFinite(facts) || !Number.isFinite(feelings) || !Number.isFinite(needs) || facts + feelings + needs <= 0) {
-    return {
-      facts: 34,
-      feelings: 33,
-      needs: 33,
-      summary: 'Tekste matomas mišrus emocinis ir faktinis turinys – aiškus NK struktūrizavimas padės tiksliau išreikšti poreikį.',
-    };
-  }
-  const total = facts + feelings + needs;
-  facts = Math.round((facts / total) * 100);
-  feelings = Math.round((feelings / total) * 100);
-  needs = Math.max(0, 100 - facts - feelings);
-  return {
-    facts,
-    feelings,
-    needs,
-    summary: typeof raw?.summary === 'string' && raw.summary.trim() ? raw.summary.trim() : '',
-  };
 }
 
 // API Routes
@@ -146,39 +118,12 @@ app.post('/api/rephrase', async (req: Request, res: Response) => {
         contents: buildRephrasePrompt(audience, format, intensity, intensityDesc, input),
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              text: { type: Type.STRING, description: 'Performuluotas NK prašymas arba laiškas lietuvių kalba.' },
-              analysis: {
-                type: Type.OBJECT,
-                properties: {
-                  facts: { type: Type.INTEGER, description: 'Orientacija į faktus procentais (0-100).' },
-                  feelings: { type: Type.INTEGER, description: 'Orientacija į jausmus procentais (0-100).' },
-                  needs: { type: Type.INTEGER, description: 'Orientacija į poreikius procentais (0-100).' },
-                  summary: { type: Type.STRING, description: 'Trumpa 1 sakinio įžvalga apie pradinio teksto balansą.' },
-                },
-              },
-            },
-          },
-          systemInstruction: 'Tu esi Nesmurtinės komunikacijos (NK) ekspertas. Puikiai išmanai tiek kasdienius pokalbius (su vaikais, tėvais, kolegomis), tiek oficialų dalykinį susirašinėjimą su institucijomis pagal NK principus. Visada grąžink tikslų JSON objektą.',
+          systemInstruction: 'Tu esi Nesmurtinės komunikacijos (NK) ekspertas. Puikiai išmanai tiek kasdienius pokalbius (su vaikais, tėvais, kolegomis), tiek oficialų dalykinį susirašinėjimą su institucijomis pagal NK principus.',
         },
       })
     );
 
-    const rawText = (response.text ?? '').trim();
-    let parsed: any = null;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      parsed = { text: rawText, analysis: null };
-    }
-
-    res.json({
-      text: parsed?.text || rawText,
-      analysis: normalizeAnalysis(parsed?.analysis),
-    });
+    res.json({ text: (response.text ?? '').trim() });
   } catch (error: any) {
     console.error('Server rephrase error:', error);
     res.status(500).json({ error: formatError(error) });
